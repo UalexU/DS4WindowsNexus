@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Channels;
 
 namespace Nexus.Viiper;
 
@@ -15,6 +14,21 @@ public sealed record GamepadContract(string Name, int InputBytes, int FeedbackBy
         "dualsense" or "dualsenseedge" => new(name, 33, 31),
         _ => throw new NotSupportedException($"{name} output is not enabled in this Alia5 migration preview. Choose Xbox 360, DualShock 4, DualSense or DualSense Edge.")
     };
+
+    /// <summary>True when two input states have the same buttons, D-pad, pressed triggers and touch contacts.</summary>
+    public bool SameDigitalState(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        // Offsets of the button block, L2 (R2 follows) and the two touch-contact flags in the upstream wire format.
+        var (first, count, trigger, touch1, touch2) = Name switch
+        {
+            "xbox360" => (0, 4, 4, -1, -1),
+            "dualshock4" => (4, 3, 7, 13, 18),
+            _ => (4, 5, 9, 15, 20)
+        };
+        return a.Slice(first, count).SequenceEqual(b.Slice(first, count)) &&
+            a[trigger] != 0 == (b[trigger] != 0) && a[trigger + 1] != 0 == (b[trigger + 1] != 0) &&
+            (touch1 < 0 || a[touch1] == b[touch1] && a[touch2] == b[touch2]);
+    }
 }
 
 /// <summary>One application-owned bus and an ordered bounded input stream using upstream's documented API.</summary>
@@ -25,8 +39,7 @@ public sealed class Alia5Connection : IDisposable
     private readonly GamepadContract contract;
     private readonly Action<byte[]> feedback;
     private readonly Action<Exception> failed;
-    private readonly Channel<byte[]> queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
-        { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
+    private readonly InputBacklog backlog;
     private readonly CancellationTokenSource stop = new();
     private TcpClient? socket;
     private Stream? stream;
@@ -36,6 +49,7 @@ public sealed class Alia5Connection : IDisposable
     public Alia5Connection(string name, string password, Action<byte[]> feedback, Action<Exception> failed, int port = 3242)
     {
         contract = GamepadContract.Get(name); this.password = password; this.feedback = feedback; this.failed = failed; this.port = port;
+        backlog = new(contract);
     }
 
     public bool IsConnected => Volatile.Read(ref disposed) == 0 && Volatile.Read(ref faulted) == 0 &&
@@ -96,8 +110,9 @@ public sealed class Alia5Connection : IDisposable
             var c = Open(); socket = c.Socket; stream = c.Stream;
             stream.Write(Encoding.UTF8.GetBytes($"bus/{bus}/{id}\0"));
             socket.ReceiveTimeout = 0;
-            _ = Task.Run(ReadFeedback);
-            _ = Task.Run(WriteInput);
+            // Both loops block on the socket. Dedicated threads keep a busy thread pool from delaying controller input.
+            new Thread(ReadFeedback) { IsBackground = true, Name = "VIIPER feedback" }.Start();
+            new Thread(WriteInput) { IsBackground = true, Name = "VIIPER input", Priority = ThreadPriority.AboveNormal }.Start();
         }
         catch { Dispose(); throw; }
     }
@@ -107,15 +122,14 @@ public sealed class Alia5Connection : IDisposable
         if (state.Length != contract.InputBytes) throw new ArgumentException("Wrong upstream input packet size.");
         if (disposed != 0 || faulted != 0) return;
         if (socket == null) throw new InvalidOperationException("Connect VIIPER before publishing input.");
-        // Never silently drop a button release or coalesce ordered transitions.
-        if (!queue.Writer.TryWrite((byte[])state.Clone())) Fail(new IOException("VIIPER input queue is full; reconnect the controller output."));
+        if (!backlog.TryAdd((byte[])state.Clone()) && disposed == 0) Fail(new IOException("VIIPER input queue is full; reconnect the controller output."));
     }
 
-    private async Task WriteInput()
+    private void WriteInput()
     {
         try
         {
-            await foreach (var state in queue.Reader.ReadAllAsync(stop.Token)) stream!.Write(state, 0, state.Length);
+            while (backlog.Take() is { } state) stream!.Write(state, 0, state.Length);
         }
         catch (Exception e) when (stop.IsCancellationRequested) { _ = e; }
         catch (Exception e) { Fail(e); }
@@ -140,7 +154,7 @@ public sealed class Alia5Connection : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        stop.Cancel(); queue.Writer.TryComplete();
+        stop.Cancel(); backlog.Complete();
         socket?.Dispose(); stream?.Dispose();
         if (bus != 0)
         {
