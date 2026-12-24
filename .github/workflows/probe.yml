@@ -3,17 +3,24 @@ on: { push: { branches: [audio-probe] } }
 permissions: { contents: read }
 jobs:
   t:
-    runs-on: windows-2025
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - shell: powershell
         run: |
-          Start-Service AudioEndpointBuilder,Audiosrv -ErrorAction Continue
-          cd probe; powershell -NoProfile -ExecutionPolicy Bypass -File .\watch-audio.ps1 -Seconds 5; "exit $LASTEXITCODE"; Get-Content audio-watch.log
-      - shell: powershell
-        run: |
-          choco install vb-cable -y --no-progress 2>&1 | Select-Object -Last 3
-          Restart-Service Audiosrv -Force -ErrorAction Continue
-          cd probe
-          $j = Start-Job { param($d) Start-Sleep 6; Add-Type -AssemblyName System; $p = New-Object System.Media.SoundPlayer 'C:\Windows\Media\Alarm01.wav'; $p.PlaySync() } -ArgumentList $PWD
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\watch-audio.ps1 -Seconds 20; Get-Content audio-watch.log
+          Set-Service Audiosrv -StartupType Manual; Start-Service AudioEndpointBuilder,Audiosrv
+          $f="$env:RUNNER_TEMP\usbip.exe"; $w=New-Object Net.WebClient
+          $w.DownloadFile('https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe',$f)
+          $p=Start-Process $f '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru; $p.WaitForExit(180000)
+          $w.DownloadFile('https://github.com/Alia5/VIIPER/releases/download/v0.10.1/viiper-windows-amd64.exe',"$PWD\viiper.exe")
+          $env:PATH="$env:ProgramFiles\USBip;$env:PATH"
+          $srv=Start-Process .\viiper.exe 'server --no-tray --api.addr=127.0.0.1:42442 --usb.addr=127.0.0.1:42441 --api.auto-attach-local-client=true --api.device-handler-connect-timeout=300s' -PassThru -RedirectStandardOutput o.txt -RedirectStandardError e.txt
+          Start-Sleep 4
+          function Api($t){ $c=New-Object Net.Sockets.TcpClient('127.0.0.1',42442); $c.ReceiveTimeout=15000; $s=$c.GetStream(); $b=[Text.Encoding]::ASCII.GetBytes($t+[char]0); $s.Write($b,0,$b.Length); $r=New-Object IO.StreamReader($s); try{$r.ReadLine()}catch{"$_"}; $c.Close() }
+          "ping " + (Api 'ping'); "bus " + (Api 'bus/create 5')
+          $j=Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File probe\watch-audio.ps1 -Seconds 50' -PassThru -NoNewWindow
+          Start-Sleep 6; "A " + (Api 'bus/5/add {"type":"dualsensefull"}')
+          Start-Sleep 18; "B " + (Api 'bus/5/add {"type":"dualsensefull"}')
+          $j.WaitForExit(); Get-Content probe\audio-watch.log
+          Get-PnpDevice -PresentOnly | ? { $_.Class -match 'AudioEndpoint|MEDIA' } | ft Class,Status,FriendlyName -a
+          Get-Content e.txt,o.txt | Select-Object -Last 15
