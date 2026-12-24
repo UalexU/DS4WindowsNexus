@@ -1,3 +1,18 @@
+diff --git a/src/DS4Windows/App.xaml.cs b/src/DS4Windows/App.xaml.cs
+index c7d3a14..0086db6 100644
+--- a/src/DS4Windows/App.xaml.cs
++++ b/src/DS4Windows/App.xaml.cs
+@@ -796,7 +796,9 @@ namespace DS4WinWPF
+             else if (parser.Command)
+             {
+                 IntPtr hWndDS4WindowsForm = IntPtr.Zero;
+-                hWndDS4WindowsForm = FindWindow(ReadIPCClassNameMMF(), "DS4Windows");
++                // The class name is unique per run. Do not match the title: Nexus uses its own.
++                string windowClass = ReadIPCClassNameMMF();
++                if (!string.IsNullOrEmpty(windowClass)) hWndDS4WindowsForm = FindWindow(windowClass, null);
+                 if (hWndDS4WindowsForm != IntPtr.Zero)
+                 {
+                     bool bDoSendMsg = true;
 diff --git a/src/DS4Windows/DS4Control/ControlService.cs b/src/DS4Windows/DS4Control/ControlService.cs
 index 4c6b4ff..9bc3692 100644
 --- a/src/DS4Windows/DS4Control/ControlService.cs

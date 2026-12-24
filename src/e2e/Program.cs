@@ -39,7 +39,7 @@ var feed = new Thread(() =>
     {
         n++; while (sw.Elapsed.TotalMilliseconds < n * 4) Thread.Sleep(1);
         if (!padRun) continue;
-        var s = new byte[31]; lx = (int)(100 * Math.Sin(n / 60.0)); s[0] = (byte)(sbyte)lx; s[4] = (byte)buttons; s[5] = (byte)(buttons >> 8);
+        var s = new byte[31]; lx = (int)Math.Abs(n % 400 - 200) - 100; s[0] = (byte)(sbyte)lx; s[4] = (byte)buttons; s[5] = (byte)(buttons >> 8);
         try { pad.Send(s); sent++; } catch { }
     }
 }) { IsBackground = true, Priority = ThreadPriority.AboveNormal }; feed.Start();
@@ -52,8 +52,9 @@ bool Until(Func<bool> c, int sec) { var t = Stopwatch.StartNew(); while (t.Elaps
 void Cmd(string c) { using var p = Process.Start(new ProcessStartInfo(app, "-command " + c) { UseShellExecute = false }); if (!p.WaitForExit(15000)) { Say("command " + c + " hung"); p.Kill(); } }
 
 var main = Process.Start(new ProcessStartInfo(app) { UseShellExecute = false, Environment = { ["NEXUS_E2E_ACCEPT_USBIP"] = "1" } });
-bool up = Until(() => Moving(), 90); Check("start: virtual DualSense follows the pad", up);
-if (!up) { foreach (var h in X.Hid()) Say(h); Say("app exited=" + main.HasExited); Console.WriteLine(Tail()); goto end; }
+bool up = Until(() => Moving(), 60); Check("start: virtual DualSense follows the pad", up);
+if (!up) { foreach (var h in X.Hid()) Say(h); Say("app exited=" + main.HasExited); Console.WriteLine(Tail()); }
+void Send(string c) { nint w = X.FindWindowW(null, "DS4Windows Nexus v1"); Say("window " + w); var b = System.Text.Encoding.ASCII.GetBytes(c); nint m = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, m, b.Length); var cd = new X.CD { n = b.Length, p = m }; X.SendMessageW(w, 0x4A, 0, ref cd); }
 Process Broker() => Process.GetProcessesByName("viiper").FirstOrDefault();
 
 foreach (string sc in scenarios)
@@ -81,10 +82,12 @@ foreach (string sc in scenarios)
     }
     if (sc == "stop")
     {
-        var t = Stopwatch.StartNew(); Cmd("Stop"); bool gone = Until(() => Slot() < 0, 45); Check("stop: virtual pad removed", gone, t.Elapsed.TotalSeconds.ToString("F1") + "s");
-        Thread.Sleep(3000); Console.WriteLine(Tail("ControlService.Stop")); Console.WriteLine(Tail("Typed legacy"));
-        Cmd("Start"); bool back = Until(() => Moving(), 60); Check("start again after stop", back); if (!back) Console.WriteLine(Tail());
+        var t = Stopwatch.StartNew(); Send("stop"); bool gone = Until(() => Slot() < 0, 45); Check("stop: virtual pad removed", gone, t.Elapsed.TotalSeconds.ToString("F1") + "s");
+        Thread.Sleep(6000); Console.WriteLine(Tail("ControlService.Stop")); Console.WriteLine(Tail("Typed legacy"));
+        Send("start"); bool back = Until(() => Moving(), 40); Check("start again after stop", back); if (!back) Console.WriteLine(Tail());
     }
+    if (sc == "cli") { Cmd("Stop"); Check("-command Stop works", Until(() => Slot() < 0, 30)); Thread.Sleep(5000); Cmd("Start"); Check("-command Start works", Until(() => Moving(), 40)); }
+    if (sc == "soak") { long r0 = Out.Reports; bool ok = true; var t = Stopwatch.StartNew(); while (t.Elapsed.TotalSeconds < 240 && ok) ok = Moving(2000); Check("4 minute soak", ok, (Out.Reports - r0) + " reports"); }
     if (sc == "unplug")
     {
         padRun = false; pad.Dispose(); Check("pad removed: virtual pad goes away", Until(() => Slot() < 0, 30)); Thread.Sleep(2000);
@@ -92,7 +95,6 @@ foreach (string sc in scenarios)
     }
 }
 Check("app still running", !main.HasExited);
-end:
 try { File.Copy(log, "nexus-log.txt", true); } catch { }
 try { main.Kill(true); } catch { } try { feeder.Kill(); } catch { } foreach (var p in Process.GetProcessesByName("viiper")) try { p.Kill(); } catch { }
 Say(failures == 0 ? "ALL PASSED" : failures + " FAILED"); return failures;
@@ -118,6 +120,9 @@ static class Out
 }
 static class X
 {
+    public struct CD { public nint d; public int n; public nint p; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern nint FindWindowW(string c, string t);
+    [DllImport("user32.dll")] public static extern nint SendMessageW(nint w, int m, nint a, ref CD c);
     [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(nint h);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(nint h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string p, uint a, uint sh, nint s, uint c, uint f, nint t);
