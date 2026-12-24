@@ -95,7 +95,7 @@ foreach (string sc in scenarios)
     }
 }
 Check("app still running", !main.HasExited);
-try { File.Copy(log, "nexus-log.txt", true); } catch { }
+try { File.Copy(log, "nexus-log.txt", true); Console.WriteLine("---- log ----"); foreach (var l in File.ReadAllLines("nexus-log.txt").Where(l => !l.Contains("On_Report"))) Console.WriteLine(l); } catch { }
 try { main.Kill(true); } catch { } try { feeder.Kill(); } catch { } foreach (var p in Process.GetProcessesByName("viiper")) try { p.Kill(); } catch { }
 Say(failures == 0 ? "ALL PASSED" : failures + " FAILED"); return failures;
 

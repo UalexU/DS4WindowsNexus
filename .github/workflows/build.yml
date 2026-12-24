@@ -9,7 +9,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { variant: [original, fixed] } }
     defaults:
       run:
         shell: pwsh
@@ -17,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: git apply --whitespace=nowarn src/e2e/fixed.patch
+        if: matrix.variant == 'fixed'
         working-directory: .
       - uses: actions/setup-dotnet@v4
         with:
@@ -29,15 +31,16 @@ jobs:
           [IO.File]::WriteAllText("$env:APPDATA\VIIPER\viiper.key.txt", 'nexus-test-key-not-a-user-secret')
           $env:NEXUS_VIIPER_TEST_BINARY = $exe
           dotnet test Nexus.Viiper.Tests/Nexus.Viiper.Tests.csproj -c Release --logger "console;verbosity=normal"
-      - name: Game Bar popup tests
+      - name: App tests
         if: always()
-        run: dotnet test DS4WindowsTests/DS4WindowsTests.csproj -c Release -p:Platform=x64 --filter "FullyQualifiedName~GameBar|FullyQualifiedName~SilentControllers|FullyQualifiedName~OutputSlot|FullyQualifiedName~NexusPreviewIsolationTests|FullyQualifiedName~NexusFeedback" --logger "console;verbosity=normal"
+        timeout-minutes: 25
+        run: dotnet test DS4WindowsTests/DS4WindowsTests.csproj -c Release -p:Platform=x64 --logger "console;verbosity=normal" --blame-hang-timeout 3m
       - name: Build Nexus
         if: always()
         run: ./Build-Nexus.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: DS4Windows-Nexus-test-build
+          name: "DS4Windows-Nexus-${{ matrix.variant }}"
           path: src/artifacts/Nexus-win-x64
           include-hidden-files: true
