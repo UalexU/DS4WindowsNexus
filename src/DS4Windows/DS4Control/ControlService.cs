@@ -392,6 +392,7 @@ namespace DS4Windows
             DS4Devices.RequestElevation += DS4Devices_RequestElevation;
             DS4Devices.PrepareDS4Init = PrepareDS4DeviceInit;
             DS4Devices.PostDS4Init = PostDS4DeviceInit;
+            DS4Devices.SilentControllerReturned = () => HotPlug();
             DS4Devices.PreparePendingDevice = CheckForSupportedDevice;
 
             Global.UDPServerSmoothingMincutoffChanged += ChangeUdpSmoothingAttrs;

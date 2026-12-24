@@ -438,6 +438,23 @@ namespace DS4Windows
                 MoonlightVirtualDevicePolicy.IsSunshineHostRunning());
         }
 
+        /// <summary>Raised on a worker thread when a silent Bluetooth controller sends input again.</summary>
+        internal static Action SilentControllerReturned;
+        private static readonly SilentControllers silentControllers = new(
+            HidDevices.IsConnected, SendsInput, () => SilentControllerReturned?.Invoke());
+
+        internal static void TrackSilentController(string devicePath) =>
+            silentControllers.Add(devicePath);
+
+        private static bool SendsInput(string devicePath)
+        {
+            using HidDevice device = HidDevices.GetDevice(devicePath);
+            device?.OpenDevice(false);
+            return device?.IsOpen == true && device.ReadFile(
+                new byte[device.Capabilities.InputReportByteLength], 500) ==
+                    HidDevice.ReadStatus.Success;
+        }
+
         // Enumerates ds4 controllers in the system
         public static void findControllers()
         {
@@ -488,6 +505,10 @@ namespace DS4Windows
                     else if (DevicePaths.Contains(hDevice.DevicePath))
                     {
                         continue; // BT/USB endpoint already open once
+                    }
+                    else if (silentControllers.Contains(hDevice.DevicePath))
+                    {
+                        continue; // Powered off, but Windows has not noticed yet
                     }
 
                     if (!hDevice.IsOpen)
@@ -631,6 +652,7 @@ namespace DS4Windows
 
         public static void stopControllers()
         {
+            silentControllers.Dispose();
             lock (Devices)
             {
                 IEnumerable<DS4Device> devices = Devices.Values.ToArray();

@@ -5039,6 +5039,8 @@ namespace DS4Windows.InputDevices
                 sixAxis.ResetContinuousCalibration();
                 standbySw.Start();
 
+                const int inputWaitMilliseconds = 250;
+                long bluetoothSilentMilliseconds = 0;
                 while (!exitInputThread)
                 {
                     oldCharging = charging;
@@ -5056,7 +5058,7 @@ namespace DS4Windows.InputDevices
                     HidDevice.ReadStatus res = inputReader.ReadNext(
                         out byte[] completedReport, out int readWinError,
                         out long physicalReadObservedAt,
-                        out long readRearmDuration, timeout: 250);
+                        out long readRearmDuration, timeout: inputWaitMilliseconds);
                     // Stop can cancel the handle between the loop condition
                     // and submission of the next overlapped read. A bounded
                     // wait closes that race without treating an idle interval
@@ -5069,8 +5071,21 @@ namespace DS4Windows.InputDevices
                     if (res == HidDevice.ReadStatus.WaitTimedOut)
                     {
                         readWaitEv.Reset();
+                        bluetoothSilentMilliseconds += inputWaitMilliseconds;
+                        if (conType != ConnectionType.BT ||
+                            ShouldRetryBluetoothInputAfterTimeout(true,
+                                bluetoothSilentMilliseconds))
+                            continue;
+
+                        exitInputThread = true;
+                        isDisconnecting = true;
+                        DS4Devices.TrackSilentController(hDevice.DevicePath);
+                        RequestPhysicalRemoval(
+                            PhysicalInputFailureKind.BluetoothTimeout);
+                        timeoutExecuted = true;
                         continue;
                     }
+                    bluetoothSilentMilliseconds = 0;
                     if (IsExpectedAdministrativeInputReadCancellation(res,
                             readWinError))
                     {

@@ -1873,6 +1873,9 @@ namespace DS4Windows
                 Queue<double> latencyQueue = new Queue<double>(21); // Set capacity at max + 1 to avoid any resizing
                 int tempLatencyCount = 0;
                 long oldtime = 0;
+                // Counted in read timeouts, not clock time, so sleep and
+                // resume of the PC does not look like a silent controller.
+                long bluetoothSilentMilliseconds = 0;
                 string currerror = string.Empty;
                 long curtime = 0;
                 long testelapsed = 0;
@@ -1939,6 +1942,7 @@ namespace DS4Windows
                         }
                         if (res == HidDevice.ReadStatus.Success)
                         {
+                            bluetoothSilentMilliseconds = 0;
                             int bluetoothReportLength =
                                 DualShock4BluetoothAudioProtocol.GetInputReportLength(
                                     btInputReport[0]);
@@ -2028,8 +2032,10 @@ namespace DS4Windows
                                     // disconnected device is still usable.
                                 }
 
+                                bluetoothSilentMilliseconds += READ_STREAM_TIMEOUT;
                                 if (ShouldRetryBluetoothInputAfterTimeout(
-                                        interfaceStillPresent))
+                                        interfaceStillPresent,
+                                        bluetoothSilentMilliseconds))
                                 {
                                     AppLogger.LogToGui(
                                         $"{Mac} Bluetooth input paused for {lastInputAge} ms while its HID interface remains present; preserving the controller and retrying the read.",
@@ -2038,6 +2044,8 @@ namespace DS4Windows
                                     continue;
                                 }
 
+                                if (interfaceStillPresent)
+                                    DS4Devices.TrackSilentController(hDevice.DevicePath);
                                 AppLogger.LogToGui(Mac.ToString() +
                                     " disconnected due to timeout" +
                                     $" (lastValidInputAgeMs={lastInputAge}, " +
@@ -3010,10 +3018,16 @@ namespace DS4Windows
             }
         }
 
+        // A working Bluetooth controller reports continuously, even when idle.
+        // Longer silence means it is off, out of range or out of battery, even
+        // if Windows still lists its interface.
+        internal const int BluetoothSilenceLimitMilliseconds = 10_000;
+
         internal static bool ShouldRetryBluetoothInputAfterTimeout(
-            bool interfaceStillPresent)
+            bool interfaceStillPresent, long silentMilliseconds)
         {
-            return interfaceStillPresent;
+            return interfaceStillPresent &&
+                silentMilliseconds < BluetoothSilenceLimitMilliseconds;
         }
 
         public virtual void setRumble(byte rightLightFastMotor,

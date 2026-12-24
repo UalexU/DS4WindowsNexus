@@ -79,7 +79,7 @@ namespace DS4WindowsTests
         {
             Assert.AreEqual(expectedRetry,
                 DS4Device.ShouldRetryBluetoothInputAfterTimeout(
-                    interfaceStillPresent));
+                    interfaceStillPresent, 3000));
         }
 
         [TestMethod]
