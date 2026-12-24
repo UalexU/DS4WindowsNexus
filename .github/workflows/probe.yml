@@ -19,8 +19,8 @@ jobs:
           function Api($t){ $c=New-Object Net.Sockets.TcpClient('127.0.0.1',42442); $c.ReceiveTimeout=15000; $s=$c.GetStream(); $b=[Text.Encoding]::ASCII.GetBytes($t+[char]0); $s.Write($b,0,$b.Length); $r=New-Object IO.StreamReader($s); try{$r.ReadLine()}catch{"$_"}; $c.Close() }
           "ping " + (Api 'ping'); "bus " + (Api 'bus/create 5')
           $j=Start-Process powershell '-NoProfile -ExecutionPolicy Bypass -File probe\watch-audio.ps1 -Seconds 50' -PassThru -NoNewWindow
-          Start-Sleep 6; "A " + (Api 'bus/5/add {"type":"dualsensefull"}')
-          Start-Sleep 18; "B " + (Api 'bus/5/add {"type":"dualsensefull"}')
+          Start-Sleep 6; "A " + (Api 'bus/5/add {"type":"dualsense_full"}')
+          Start-Sleep 18; "B " + (Api 'bus/5/add {"type":"dualsense_full"}')
           $j.WaitForExit(); Get-Content probe\audio-watch.log
           Get-PnpDevice -PresentOnly | ? { $_.Class -match 'AudioEndpoint|MEDIA' } | ft Class,Status,FriendlyName -a
           Get-Content e.txt,o.txt | Select-Object -Last 15
