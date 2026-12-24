@@ -267,6 +267,12 @@ namespace DS4Windows
                     outputDevices[slot] = outputDevice;
                     deviceDict.Add(slot, outputDevice);
                     revDeviceDict.Add(outputDevice, slot);
+                    if (outputDevice is ViiperOutDevice recoverable)
+                    {
+                        recoverable.RuntimeFaulted = RecoverOutput;
+                        // It may have failed between Connect and this line.
+                        if (recoverable.HasRuntimeFault) RecoverOutput(recoverable);
+                    }
                     outputSlots[slot].AttachedDevice(outputDevice, contType, inIdx, inDisplayString);
                     if (inIdx != -1)
                     {
@@ -299,6 +305,63 @@ namespace DS4Windows
 
             //queuedTasks--;
             return assignedSlot;
+        }
+
+        private static readonly int[] RecoveryDelays =
+            [250, 500, 1000, 2000, 4000, 8000, 15000, 15000, 15000, 15000];
+        private readonly HashSet<ViiperOutDevice> recovering = [];
+
+        /// <summary>
+        /// Reconnects a virtual controller whose VIIPER connection failed. It
+        /// keeps its slot and input binding, and gives up as soon as the output
+        /// is unplugged.
+        /// </summary>
+        private void RecoverOutput(ViiperOutDevice output)
+        {
+            lock (recovering) if (!recovering.Add(output)) return;
+            Util.LogAssistBackgroundTask(Task.Run(() =>
+            {
+                bool finished = false;
+                try
+                {
+                    foreach (int delay in RecoveryDelays)
+                    {
+                        Thread.Sleep(delay);
+                        if (GetOutSlotDevice(output) == null || !output.HasRuntimeFault) return;
+                        // Restarts VIIPER if needed. Kept outside the slot lock
+                        // because it can take several seconds.
+                        if (!Alia5ViiperBackend.Status(true).Ready) continue;
+                        if (TryReconnect(output)) { finished = true; break; }
+                    }
+                    if (!finished) AppLogger.LogToGui("The virtual controller could not be reconnected. Stop and start Nexus, or run driver setup again.", true);
+                }
+                finally { lock (recovering) recovering.Remove(output); }
+                if (output.HasRuntimeFault && finished) RecoverOutput(output);
+            }));
+        }
+
+        private bool TryReconnect(ViiperOutDevice output)
+        {
+            using WriteLocker locker = new WriteLocker(queueLocker);
+            if (!revDeviceDict.TryGetValue(output, out int slot)) return true;
+            bool sony = outputSlots[slot].CurrentType.Normalize() is OutContType.ViiperDS4
+                or OutContType.ViiperDualSense or OutContType.ViiperDualSenseEdge;
+            HashSet<string> before = null;
+            if (sony)
+            {
+                before = DS4Devices.SnapshotBeforeOwnVirtualSony();
+                DS4Devices.BeginOwnVirtualSonyConnect();
+            }
+            try { output.Connect(); }
+            catch (Exception error)
+            {
+                if (sony) DS4Devices.EndOwnVirtualSonyConnect();
+                ControlService.StartupDiag($"OutputSlotManager.TryReconnect failed slot={slot + 1}: {error.Message}");
+                return false;
+            }
+            if (sony) DS4Devices.RegisterOwnVirtualSonyAsync(before, virtualSonyRegisteredCallback);
+            AppLogger.LogToGui($"Virtual controller in output slot #{slot + 1} reconnected", false);
+            return true;
         }
 
         public void DeferredRemoval(OutputDevice outputDevice, int inIdx,

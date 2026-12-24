@@ -12,6 +12,8 @@ public sealed partial class ViiperOutDevice
     private long alia5Generation;
     private int alia5RuntimeFault;
     private string alia5Type;
+    /// <summary>Raised on a transport thread when a live output fails on its own.</summary>
+    internal Action<ViiperOutDevice> RuntimeFaulted;
     private byte alia5Red, alia5Green, alia5Blue, alia5FlashOn, alia5FlashOff;
 
     private void ConnectAlia5()
@@ -31,7 +33,7 @@ public sealed partial class ViiperOutDevice
         if (!status.Ready) throw new IOException(status.DisplayText + ". Open Controller and Driver Setup to check the latest Alia5 VIIPER.");
         var connection = new Alia5Connection(name, File.ReadAllText(Alia5ViiperBackend.KeyPath).Trim(),
             packet => { if (Interlocked.Read(ref alia5Generation) == generation) ApplyAlia5Feedback(packet); },
-            error => { if (Interlocked.Read(ref alia5Generation) != generation) return; Interlocked.Exchange(ref alia5RuntimeFault, 1); connected = false; AppLogger.LogToGui("Alia5 VIIPER output disconnected: " + error.Message, true); }, Alia5ViiperBackend.ApiPort);
+            error => { if (Interlocked.Read(ref alia5Generation) != generation) return; Interlocked.Exchange(ref alia5RuntimeFault, 1); connected = false; AppLogger.LogToGui("Alia5 VIIPER output disconnected: " + error.Message + " Reconnecting.", true); RuntimeFaulted?.Invoke(this); }, Alia5ViiperBackend.ApiPort);
         try { connection.Connect(); alia5 = connection; connected = true; }
         catch { Interlocked.Exchange(ref alia5RuntimeFault, 1); connection.Dispose(); throw; }
         AppLogger.LogToGui("Alia5 VIIPER " + name + " connected. Native virtual audio/haptics passthrough is unavailable in this preview.", false);
