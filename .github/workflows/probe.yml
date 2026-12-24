@@ -1,0 +1,19 @@
+name: Audio probe check
+on: { push: { branches: [audio-probe] } }
+permissions: { contents: read }
+jobs:
+  t:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          Start-Service AudioEndpointBuilder,Audiosrv -ErrorAction Continue
+          cd probe; powershell -NoProfile -ExecutionPolicy Bypass -File .\watch-audio.ps1 -Seconds 5; "exit $LASTEXITCODE"; Get-Content audio-watch.log
+      - shell: powershell
+        run: |
+          choco install vb-cable -y --no-progress 2>&1 | Select-Object -Last 3
+          Restart-Service Audiosrv -Force -ErrorAction Continue
+          cd probe
+          $j = Start-Job { param($d) Start-Sleep 6; Add-Type -AssemblyName System; $p = New-Object System.Media.SoundPlayer 'C:\Windows\Media\Alarm01.wav'; $p.PlaySync() } -ArgumentList $PWD
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\watch-audio.ps1 -Seconds 20; Get-Content audio-watch.log
