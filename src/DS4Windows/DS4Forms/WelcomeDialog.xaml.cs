@@ -66,6 +66,7 @@ namespace DS4WinWPF.DS4Forms
             };
             Loaded+=(_,_)=>activityTimer.Start();
             UpdateDs3SupportStatus();
+            gameBarPopupSwitch.IsChecked = GameBarPopupBlocker.IsEnabled();
             step4HidHidePanel.IsEnabled = IsHidHideCompatible();
             step5FakerInputPanel.IsEnabled = DS4Windows.Global.IsWin8OrGreater();
 
@@ -343,6 +344,13 @@ namespace DS4WinWPF.DS4Forms
         {
             try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
             catch (Exception error) { NexusMessageWindow.Show(this, "Bluetooth settings", error.Message); }
+        }
+
+        private void GameBarPopupSwitch_Click(object sender, RoutedEventArgs e)
+        {
+            try { GameBarPopupBlocker.Set(gameBarPopupSwitch.IsChecked == true); }
+            catch (Exception error) { NexusMessageWindow.Show(this, "Game Bar popup", error.Message); }
+            gameBarPopupSwitch.IsChecked = GameBarPopupBlocker.IsEnabled();
         }
 
         private void FinishedBtn_Click(object sender, RoutedEventArgs e)

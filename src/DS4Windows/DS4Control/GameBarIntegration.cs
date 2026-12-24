@@ -235,7 +235,7 @@ namespace DS4Windows
 
         public string OpenGameBar()
         {
-            if (!IsGameBarProtocolRegistered())
+            if (GameBarPopupBlocker.IsEnabled() || !IsGameBarProtocolRegistered())
             {
                 LogMissingGameBarWarning();
                 return "Game Bar not opened: ms-gamebar protocol is not registered";
