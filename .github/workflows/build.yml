@@ -1,0 +1,40 @@
+name: Windows build
+on:
+  push:
+    branches: [build-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: src/global.json
+      - name: VIIPER tests against the official 0.10.1 server
+        run: |
+          $exe = "$env:RUNNER_TEMP\viiper.exe"
+          Invoke-WebRequest https://github.com/Alia5/VIIPER/releases/download/v0.10.1/viiper-windows-amd64.exe -OutFile $exe
+          New-Item -ItemType Directory -Force "$env:APPDATA\VIIPER" | Out-Null
+          [IO.File]::WriteAllText("$env:APPDATA\VIIPER\viiper.key.txt", 'nexus-test-key-not-a-user-secret')
+          $env:NEXUS_VIIPER_TEST_BINARY = $exe
+          dotnet test Nexus.Viiper.Tests/Nexus.Viiper.Tests.csproj -c Release --logger "console;verbosity=normal"
+      - name: Game Bar popup tests
+        if: always()
+        run: dotnet test DS4WindowsTests/DS4WindowsTests.csproj -c Release -p:Platform=x64 --filter "FullyQualifiedName~GameBar" --logger "console;verbosity=normal"
+      - name: Build Nexus
+        if: always()
+        run: ./Build-Nexus.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DS4Windows-Nexus-test-build
+          path: src/artifacts/Nexus-win-x64
+          include-hidden-files: true
