@@ -62,7 +62,7 @@ foreach (string sc in scenarios)
     if (sc == "info") { foreach (var h in X.Hid()) Say(h); }
     if (sc == "gaps")
     {   // longest time the output stood still while the pad moved
-        int s = Slot(); short last = 0; var t = Stopwatch.StartNew(); double at = 0; var gaps = new List<(double, double)>();
+        int s = Slot(); int last = 0; var t = Stopwatch.StartNew(); double at = 0; var gaps = new List<(double, double)>();
         while (t.Elapsed.TotalSeconds < 45) { var st = Out.State; double now = t.Elapsed.TotalMilliseconds; if (st.LX != last) { if (now - at > 60 && at > 0) gaps.Add((at / 1000, now - at)); last = st.LX; at = now; } Thread.Sleep(1); }
         Say("gaps over 60 ms: " + gaps.Count + " " + string.Join(" ", gaps.Take(20).Select(g => $"{g.Item1:F1}s:{g.Item2:F0}ms")));
     }

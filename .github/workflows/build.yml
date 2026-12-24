@@ -3,6 +3,7 @@ on:
   push:
     branches: [build-test]
   workflow_dispatch:
+concurrency: { group: "${{ github.workflow }}", cancel-in-progress: true }
 permissions:
   contents: read
 jobs:
@@ -15,6 +16,8 @@ jobs:
         working-directory: src
     steps:
       - uses: actions/checkout@v4
+      - run: git apply --whitespace=nowarn src/e2e/fixed.patch
+        working-directory: .
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: src/global.json
@@ -28,7 +31,7 @@ jobs:
           dotnet test Nexus.Viiper.Tests/Nexus.Viiper.Tests.csproj -c Release --logger "console;verbosity=normal"
       - name: Game Bar popup tests
         if: always()
-        run: dotnet test DS4WindowsTests/DS4WindowsTests.csproj -c Release -p:Platform=x64 --filter "FullyQualifiedName~GameBar" --logger "console;verbosity=normal"
+        run: dotnet test DS4WindowsTests/DS4WindowsTests.csproj -c Release -p:Platform=x64 --filter "FullyQualifiedName~GameBar|FullyQualifiedName~SilentControllers|FullyQualifiedName~OutputSlot|FullyQualifiedName~NexusPreviewIsolationTests|FullyQualifiedName~NexusFeedback" --logger "console;verbosity=normal"
       - name: Build Nexus
         if: always()
         run: ./Build-Nexus.ps1
