@@ -1,0 +1,43 @@
+name: End-to-end
+on:
+  push:
+    branches: [build-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: src/global.json
+      - name: Install USBIP (same version and hash Nexus installs)
+        run: |
+          $f="$env:RUNNER_TEMP\usbip.exe"
+          Invoke-WebRequest https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe -OutFile $f
+          if((Get-FileHash $f).Hash -ne '38CAD6D4432B52D5BB9409D9AD03B72FDFFC4ADA4CD3A48FBECA1A2752A8518A'){throw 'hash'}
+          $p=Start-Process $f '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010' -PassThru
+          if(-not $p.WaitForExit(180000)){$p.Kill(); throw 'usbip installer hung'}
+          "installer exit $($p.ExitCode)"
+          & "$env:ProgramFiles\USBip\usbip.exe" port; "port exit $LASTEXITCODE"
+          Get-PnpDevice | Where-Object FriendlyName -match 'usbip' | Format-List FriendlyName,Status,InstanceId
+          exit 0
+      - name: Build
+        run: |
+          Invoke-WebRequest https://github.com/Alia5/VIIPER/releases/download/v0.10.1/viiper-windows-amd64.exe -OutFile viiper.exe
+          cd src; ./Build-Nexus.ps1 | Select-Object -Last 3
+          dotnet build e2e/e2e.csproj -c Release -o ../rig | Select-Object -Last 3
+      - name: Run
+        timeout-minutes: 15
+        run: |
+          $env:PATH="$env:ProgramFiles\USBip;$env:PATH"
+          ./rig/e2e.exe "$PWD\src\artifacts\Nexus-win-x64\DS4Windows.exe" "$PWD\viiper.exe" "taps,gaps,unplug,stop,stop,stall1200,stall6000,stop,kill"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-log, path: nexus-log.txt }

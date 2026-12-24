@@ -1,0 +1,105 @@
+// Test rig: a second VIIPER server plays the part of a physical DualShock 4 so the real app can be
+// driven end to end on a CI machine. Never shipped.
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Nexus.Viiper;
+
+string app = args[0], viiper = args[1]; var scenarios = args[2].Split(',');
+string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+string cfg = Path.Combine(roaming, "DS4WindowsNexus"), log = Path.Combine(cfg, "Logs", "ds4windows_log.txt");
+string key = "nexus-test-key-not-a-user-secret"; int failures = 0;
+void Say(string s) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] {s}");
+void Check(string name, bool ok, string detail = "") { if (!ok) failures++; Say($"{(ok ? "PASS" : "FAIL")} {name} {detail}"); }
+
+// --- seed a finished setup ---
+Directory.CreateDirectory(Path.Combine(roaming, "VIIPER")); File.WriteAllText(Path.Combine(roaming, "VIIPER", "viiper.key.txt"), key);
+Directory.CreateDirectory(Path.Combine(cfg, "Profiles")); Directory.CreateDirectory(Path.Combine(cfg, "Alia5VIIPER"));
+File.Copy(viiper, Path.Combine(cfg, "Alia5VIIPER", "viiper.exe"), true);
+File.WriteAllText(Path.Combine(cfg, "Alia5VIIPER", "release.json"), JsonSerializer.Serialize(new UpstreamRelease("v0.10.1", "viiper-windows-amd64.exe",
+    new Uri("https://github.com/Alia5/VIIPER/releases/download/v0.10.1/viiper-windows-amd64.exe"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(viiper))), new FileInfo(viiper).Length)));
+File.WriteAllText(Path.Combine(cfg, "Auto Profiles.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><Programs />");
+File.WriteAllText(Path.Combine(cfg, "Profiles.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><Profile><useExclusiveMode>False</useExclusiveMode><startMinimized>False</startMinimized><Controller1>Default</Controller1><VerboseStartupLogging>True</VerboseStartupLogging></Profile>");
+File.WriteAllText(Path.Combine(cfg, "Profiles", "Default.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><DS4Windows><OutputContDevice>ViiperX360</OutputContDevice></DS4Windows>");
+
+// --- fake physical pad ---
+string dir = Directory.CreateTempSubdirectory().FullName, feederExe = Path.Combine(dir, "padserver.exe"), fcfg = Path.Combine(dir, "s.json");
+File.Copy(viiper, feederExe); File.WriteAllText(fcfg, "{}");
+var si = new ProcessStartInfo(feederExe) { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+foreach (var a in ServerLaunch.Arguments(fcfg, 42442, 42441, true)) si.ArgumentList.Add(a);
+var feeder = Process.Start(si); feeder.ErrorDataReceived += (_, e) => { if (e.Data != null) Say("padserver: " + e.Data); }; feeder.BeginErrorReadLine(); feeder.BeginOutputReadLine();
+for (int i = 0; ; i++) try { Say("padserver " + Alia5Connection.Probe(key, 42442)); break; } catch when (i < 50) { Thread.Sleep(100); }
+Alia5Connection pad = null; bool padRun = false; int lx = 0; ushort buttons = 0; long sent = 0;
+void PadOn() { pad = new Alia5Connection("dualshock4", key, _ => { }, e => Say("PAD FAULT " + e.Message), 42442); pad.Connect(); padRun = true; }
+var feed = new Thread(() =>
+{
+    var sw = Stopwatch.StartNew(); long n = 0;
+    while (true)
+    {
+        n++; while (sw.Elapsed.TotalMilliseconds < n * 4) Thread.Sleep(1);
+        if (!padRun) continue;
+        var s = new byte[31]; lx = (int)(100 * Math.Sin(n / 60.0)); s[0] = (byte)(sbyte)lx; s[4] = (byte)buttons; s[5] = (byte)(buttons >> 8);
+        try { pad.Send(s); sent++; } catch { }
+    }
+}) { IsBackground = true, Priority = ThreadPriority.AboveNormal }; feed.Start();
+PadOn(); Thread.Sleep(4000);
+
+string Tail(string filter = null) { try { using var f = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)); var l = f.ReadToEnd().Split('\n'); return string.Join("\n", filter == null ? l.TakeLast(60) : l.Where(x => x.Contains(filter)).TakeLast(25)); } catch (Exception e) { return e.Message; } }
+int Slot() { for (int i = 0; i < 4; i++) if (X.XInputGetState(i, out _) == 0) return i; return -1; }
+bool Moving(int ms = 1500) { int s = Slot(); if (s < 0) return false; int min = 99999, max = -99999; var t = Stopwatch.StartNew(); while (t.ElapsedMilliseconds < ms) { if (X.XInputGetState(s, out var st) != 0) return false; min = Math.Min(min, st.LX); max = Math.Max(max, st.LX); Thread.Sleep(2); } return max - min > 8000; }
+bool Until(Func<bool> c, int sec) { var t = Stopwatch.StartNew(); while (t.Elapsed.TotalSeconds < sec) { if (c()) return true; Thread.Sleep(200); } return false; }
+void Cmd(string c) { using var p = Process.Start(new ProcessStartInfo(app, "-command " + c) { UseShellExecute = false }); if (!p.WaitForExit(15000)) { Say("command " + c + " hung"); p.Kill(); } }
+
+var main = Process.Start(new ProcessStartInfo(app) { UseShellExecute = false, Environment = { ["NEXUS_E2E_ACCEPT_USBIP"] = "1" } });
+bool up = Until(() => Moving(), 90); Check("start: XInput follows the pad", up);
+if (!up) { Say("app exited=" + main.HasExited); Console.WriteLine(Tail()); goto end; }
+Process Broker() => Process.GetProcessesByName("viiper").FirstOrDefault();
+
+foreach (string sc in scenarios)
+{
+    Say("=== " + sc);
+    if (sc == "gaps")
+    {   // longest time the output stood still while the pad moved
+        int s = Slot(); short last = 0; var t = Stopwatch.StartNew(); double at = 0; var gaps = new List<(double, double)>();
+        while (t.Elapsed.TotalSeconds < 45) { X.XInputGetState(s, out var st); double now = t.Elapsed.TotalMilliseconds; if (st.LX != last) { if (now - at > 60 && at > 0) gaps.Add((at / 1000, now - at)); last = st.LX; at = now; } Thread.Sleep(1); }
+        Say("gaps over 60 ms: " + gaps.Count + " " + string.Join(" ", gaps.Take(20).Select(g => $"{g.Item1:F1}s:{g.Item2:F0}ms")));
+    }
+    if (sc.StartsWith("stall"))
+    {   // freeze Nexus' VIIPER for N ms
+        int ms = int.Parse(sc[5..]); var b = Broker(); X.NtSuspendProcess(b.Handle); Thread.Sleep(ms); X.NtResumeProcess(b.Handle);
+        bool ok = Until(() => Moving(), 25); Check(sc + ": output recovers", ok); Console.WriteLine(Tail("VIIPER"));
+    }
+    if (sc == "kill") { Broker()?.Kill(); bool ok = Until(() => Moving(), 40); Check("broker killed: output recovers", ok); Console.WriteLine(Tail("VIIPER")); }
+    if (sc == "taps")
+    {   // every short press must arrive
+        int s = Slot(), seen = 0; bool was = false; var stopAt = false;
+        var w = new Thread(() => { while (!stopAt) { X.XInputGetState(s, out var st); bool d = (st.Buttons & 0x1000) != 0; if (d && !was) seen++; was = d; Thread.Sleep(1); } }); w.Start();
+        for (int i = 0; i < 50; i++) { buttons = 0x0020; Thread.Sleep(30); buttons = 0; Thread.Sleep(50); }
+        Thread.Sleep(500); stopAt = true; w.Join(); Check("taps", seen == 50, seen + "/50");
+    }
+    if (sc == "stop")
+    {
+        var t = Stopwatch.StartNew(); Cmd("Stop"); bool gone = Until(() => Slot() < 0, 45); Check("stop: virtual pad removed", gone, t.Elapsed.TotalSeconds.ToString("F1") + "s");
+        Thread.Sleep(3000); Console.WriteLine(Tail("ControlService.Stop")); Console.WriteLine(Tail("Typed legacy"));
+        Cmd("Start"); bool back = Until(() => Moving(), 60); Check("start again after stop", back); if (!back) Console.WriteLine(Tail());
+    }
+    if (sc == "unplug")
+    {
+        padRun = false; pad.Dispose(); Check("pad removed: virtual pad goes away", Until(() => Slot() < 0, 30)); Thread.Sleep(2000);
+        PadOn(); Check("pad back: output returns", Until(() => Moving(), 45)); Console.WriteLine(Tail("VIIPER"));
+    }
+}
+Check("app still running", !main.HasExited);
+end:
+try { File.Copy(log, "nexus-log.txt", true); } catch { }
+try { main.Kill(true); } catch { } try { feeder.Kill(); } catch { } foreach (var p in Process.GetProcessesByName("viiper")) try { p.Kill(); } catch { }
+Say(failures == 0 ? "ALL PASSED" : failures + " FAILED"); return failures;
+
+[StructLayout(LayoutKind.Sequential)] struct XS { public uint Packet; public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
+static class X
+{
+    [DllImport("xinput1_4.dll")] public static extern int XInputGetState(int i, out XS s);
+    [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(nint h);
+    [DllImport("ntdll.dll")] public static extern int NtResumeProcess(nint h);
+}

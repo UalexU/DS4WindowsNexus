@@ -409,6 +409,9 @@ namespace DS4Windows
                 return false;
             }
 
+            // TEST BUILD ONLY: lets the e2e rig present a USB/IP pad as a physical one.
+            if (Environment.GetEnvironmentVariable("NEXUS_E2E_ACCEPT_USBIP") == "1") return true;
+
             // A previous process's USB/IP HID can outlive its imported-port
             // listing. The new process has no active-port/path registration
             // for it yet. Do not let Moonlight admission turn that orphan (or
