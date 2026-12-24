@@ -1,0 +1,25 @@
+name: Test package
+on:
+  push:
+    branches: [package]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { global-json-file: src/global.json }
+      - run: ./Build-Nexus.ps1
+        shell: pwsh
+        working-directory: src
+      - run: Get-FileHash src/artifacts/Nexus-win-x64/DS4Windows.dll, src/artifacts/Nexus-win-x64/Nexus.Viiper.dll | Format-List
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DS4Windows-Nexus-x64-fixed
+          path: src/artifacts/Nexus-win-x64
+          include-hidden-files: true
+          retention-days: 30
