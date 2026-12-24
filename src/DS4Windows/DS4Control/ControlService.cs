@@ -3320,7 +3320,8 @@ namespace DS4Windows
                     {
                         if (!switch2RuntimeRegistrationService.
                                 TryObserveExternalTableClose(
-                                    inputServiceGeneration, inputSnapshots,
+                                    inputServiceGeneration,
+                                    legacyHidSlotAuthority.ExcludeOwnSlots(inputSnapshots),
                                     out Switch2RuntimeRegistrationTransactionFailure
                                         switch2ObserveFailure))
                         {

@@ -383,6 +383,24 @@ internal sealed class ControlServiceLegacyHidSlotAuthority :
         }
     }
 
+    /// <summary>
+    /// Removes the slots this authority owns from a snapshot of the shared
+    /// table. The Switch 2 registration service must not see them: it treats a
+    /// slot it has no binding for as a failed lifetime and quarantines it,
+    /// which made every service stop fail while a DualShock 4 was connected.
+    /// </summary>
+    internal InputControllerSlotSnapshot[] ExcludeOwnSlots(
+        InputControllerSlotSnapshot[] snapshots)
+    {
+        lock (gate)
+        {
+            return Array.FindAll(snapshots, snapshot =>
+                (uint)snapshot.Slot >= (uint)bindings.Length ||
+                !IsExactBindingNoLock(bindings[snapshot.Slot]) ||
+                bindings[snapshot.Slot].Token != snapshot.Token);
+        }
+    }
+
     internal bool TryBindExactSlot(int exactSlot, DS4Device device,
         bool hasPersistentIdentity,
         out ControlServiceLegacyHidSlotBinding binding,

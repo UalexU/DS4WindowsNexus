@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using DS4Windows;
 using DS4Windows.InputDevices;
+using DS4Windows.Switch2;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace DS4WindowsTests;
@@ -97,6 +98,43 @@ public sealed class ControlServiceStopRemovalTests
                 "A fresh post-detachment removal must not invoke the service callback during the typed worker join.");
             Assert.AreEqual(1, registryRemovals);
             Assert.AreEqual(ControlServiceLegacyHidSlotState.Removed, binding.State);
+        }
+        finally { device.ReadWaitEv.Dispose(); }
+    }
+
+    [TestMethod]
+    public void ServiceStopWithAConnectedDs4DoesNotNeedARetry()
+    {
+        var hid = (HidDevice)RuntimeHelpers.GetUninitializedObject(typeof(HidDevice));
+        var device = new DS4Device(hid, "Shared table stop regression");
+        try
+        {
+            // The first pass shows the defect that ExcludeOwnSlots prevents.
+            foreach (bool exclude in new[] { false, true })
+            {
+                var table = new InputControllerRegistrationTable(2);
+                var authority = new ControlServiceLegacyHidSlotAuthority(table, _ => { }, new ControlledTypedWorkers());
+                var switch2 = new Switch2RuntimeRegistrationTransactionCore(table);
+                Assert.IsTrue(authority.TryOpenNext(out ulong generation, out _, out _));
+                Assert.IsTrue(switch2.TryAdoptOpen(generation, out _));
+                Assert.IsTrue(authority.TryBindExactSlot(0, device, false, out var binding, out _, out _));
+                Assert.IsTrue(authority.TrySubscribeLegacyLifecycle(binding,
+                    (_, _) => { }, (_, _) => { }, (_, _) => { }, (_, _) => { }, (_, _) => { }, out _));
+                Assert.IsTrue(authority.TrySubscribeReport(binding, (_, _) => { }, out _));
+                Assert.IsTrue(authority.TryStartAndActivate(binding, out _, out _, out _));
+
+                Assert.IsTrue(authority.TryClose(out var snapshots, out _, out _));
+                Assert.IsTrue(switch2.TryObserveExternalTableClose(generation,
+                    exclude ? authority.ExcludeOwnSlots(snapshots) : snapshots, out _));
+                Assert.AreEqual(exclude, switch2.TryClose(generation, 1_000, out var failure), failure.Kind.ToString());
+                if (!exclude) continue;
+
+                Assert.IsTrue(authority.TryBeginRetirement(binding, out _, out _));
+                Assert.IsTrue(authority.TryPublishTerminalNeutral(binding, () => { }, 200, out _, out _));
+                Assert.IsTrue(authority.TryFinalizeRetirement(binding, 200, out var retired, out _), retired.ToString());
+                Assert.IsTrue(authority.TryOpenNext(out ulong next, out _, out _), "Start must work after Stop.");
+                Assert.IsTrue(switch2.TryAdoptOpen(next, out _));
+            }
         }
         finally { device.ReadWaitEv.Dispose(); }
     }
