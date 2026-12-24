@@ -20,7 +20,7 @@ File.Copy(viiper, Path.Combine(cfg, "Alia5VIIPER", "viiper.exe"), true);
 File.WriteAllText(Path.Combine(cfg, "Alia5VIIPER", "release.json"), JsonSerializer.Serialize(new UpstreamRelease("v0.10.1", "viiper-windows-amd64.exe",
     new Uri("https://github.com/Alia5/VIIPER/releases/download/v0.10.1/viiper-windows-amd64.exe"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(viiper))), new FileInfo(viiper).Length)));
 File.WriteAllText(Path.Combine(cfg, "Auto Profiles.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><Programs />");
-File.WriteAllText(Path.Combine(cfg, "Profiles.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><Profile><useExclusiveMode>False</useExclusiveMode><startMinimized>False</startMinimized><Controller1>Default</Controller1><VerboseStartupLogging>True</VerboseStartupLogging></Profile>");
+File.WriteAllText(Path.Combine(cfg, "Profiles.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><Profile><useExclusiveMode>False</useExclusiveMode><startMinimized>False</startMinimized><Controller1>Default</Controller1><VerboseStartupLogging>true</VerboseStartupLogging></Profile>");
 File.WriteAllText(Path.Combine(cfg, "Profiles", "Default.xml"), "<?xml version=\"1.0\" encoding=\"utf-8\"?><DS4Windows><OutputContDevice>ViiperX360</OutputContDevice></DS4Windows>");
 
 // --- fake physical pad ---
