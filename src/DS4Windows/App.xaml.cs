@@ -796,7 +796,9 @@ namespace DS4WinWPF
             else if (parser.Command)
             {
                 IntPtr hWndDS4WindowsForm = IntPtr.Zero;
-                hWndDS4WindowsForm = FindWindow(ReadIPCClassNameMMF(), "DS4Windows");
+                // The class name is unique per run. Do not match the title: Nexus uses its own.
+                string windowClass = ReadIPCClassNameMMF();
+                if (!string.IsNullOrEmpty(windowClass)) hWndDS4WindowsForm = FindWindow(windowClass, null);
                 if (hWndDS4WindowsForm != IntPtr.Zero)
                 {
                     bool bDoSendMsg = true;
