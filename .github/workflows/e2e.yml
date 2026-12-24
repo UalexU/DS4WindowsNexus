@@ -8,12 +8,18 @@ permissions:
 jobs:
   e2e:
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix: { variant: [baseline, fixed] }
     timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - name: Use the fixed sources
+        if: matrix.variant == 'fixed'
+        run: git apply --whitespace=nowarn src/e2e/fixed.patch
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: src/global.json
@@ -40,4 +46,4 @@ jobs:
           ./rig/e2e.exe "$PWD\src\artifacts\Nexus-win-x64\DS4Windows.exe" "$PWD\viiper.exe" "taps,gaps,unplug,stop,stop,stall1200,stall6000,stop,kill"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: e2e-log, path: nexus-log.txt }
+        with: { name: "e2e-log-${{ matrix.variant }}", path: nexus-log.txt }

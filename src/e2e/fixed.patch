@@ -1,0 +1,575 @@
+diff --git a/src/DS4Windows/DS4Control/ControlService.cs b/src/DS4Windows/DS4Control/ControlService.cs
+index 4c6b4ff..9bc3692 100644
+--- a/src/DS4Windows/DS4Control/ControlService.cs
++++ b/src/DS4Windows/DS4Control/ControlService.cs
+@@ -392,6 +392,7 @@ namespace DS4Windows
+             DS4Devices.RequestElevation += DS4Devices_RequestElevation;
+             DS4Devices.PrepareDS4Init = PrepareDS4DeviceInit;
+             DS4Devices.PostDS4Init = PostDS4DeviceInit;
++            DS4Devices.SilentControllerReturned = () => HotPlug();
+             DS4Devices.PreparePendingDevice = CheckForSupportedDevice;
+ 
+             Global.UDPServerSmoothingMincutoffChanged += ChangeUdpSmoothingAttrs;
+diff --git a/src/DS4Windows/DS4Control/OutputSlotManager.cs b/src/DS4Windows/DS4Control/OutputSlotManager.cs
+index 2b38046..bfdd9fd 100644
+--- a/src/DS4Windows/DS4Control/OutputSlotManager.cs
++++ b/src/DS4Windows/DS4Control/OutputSlotManager.cs
+@@ -267,6 +267,12 @@ namespace DS4Windows
+                     outputDevices[slot] = outputDevice;
+                     deviceDict.Add(slot, outputDevice);
+                     revDeviceDict.Add(outputDevice, slot);
++                    if (outputDevice is ViiperOutDevice recoverable)
++                    {
++                        recoverable.RuntimeFaulted = RecoverOutput;
++                        // It may have failed between Connect and this line.
++                        if (recoverable.HasRuntimeFault) RecoverOutput(recoverable);
++                    }
+                     outputSlots[slot].AttachedDevice(outputDevice, contType, inIdx, inDisplayString);
+                     if (inIdx != -1)
+                     {
+@@ -301,6 +307,63 @@ namespace DS4Windows
+             return assignedSlot;
+         }
+ 
++        private static readonly int[] RecoveryDelays =
++            [250, 500, 1000, 2000, 4000, 8000, 15000, 15000, 15000, 15000];
++        private readonly HashSet<ViiperOutDevice> recovering = [];
++
++        /// <summary>
++        /// Reconnects a virtual controller whose VIIPER connection failed. It
++        /// keeps its slot and input binding, and gives up as soon as the output
++        /// is unplugged.
++        /// </summary>
++        private void RecoverOutput(ViiperOutDevice output)
++        {
++            lock (recovering) if (!recovering.Add(output)) return;
++            Util.LogAssistBackgroundTask(Task.Run(() =>
++            {
++                bool finished = false;
++                try
++                {
++                    foreach (int delay in RecoveryDelays)
++                    {
++                        Thread.Sleep(delay);
++                        if (GetOutSlotDevice(output) == null || !output.HasRuntimeFault) return;
++                        // Restarts VIIPER if needed. Kept outside the slot lock
++                        // because it can take several seconds.
++                        if (!Alia5ViiperBackend.Status(true).Ready) continue;
++                        if (TryReconnect(output)) { finished = true; break; }
++                    }
++                    if (!finished) AppLogger.LogToGui("The virtual controller could not be reconnected. Stop and start Nexus, or run driver setup again.", true);
++                }
++                finally { lock (recovering) recovering.Remove(output); }
++                if (output.HasRuntimeFault && finished) RecoverOutput(output);
++            }));
++        }
++
++        private bool TryReconnect(ViiperOutDevice output)
++        {
++            using WriteLocker locker = new WriteLocker(queueLocker);
++            if (!revDeviceDict.TryGetValue(output, out int slot)) return true;
++            bool sony = outputSlots[slot].CurrentType.Normalize() is OutContType.ViiperDS4
++                or OutContType.ViiperDualSense or OutContType.ViiperDualSenseEdge;
++            HashSet<string> before = null;
++            if (sony)
++            {
++                before = DS4Devices.SnapshotBeforeOwnVirtualSony();
++                DS4Devices.BeginOwnVirtualSonyConnect();
++            }
++            try { output.Connect(); }
++            catch (Exception error)
++            {
++                if (sony) DS4Devices.EndOwnVirtualSonyConnect();
++                ControlService.StartupDiag($"OutputSlotManager.TryReconnect failed slot={slot + 1}: {error.Message}");
++                return false;
++            }
++            if (sony) DS4Devices.RegisterOwnVirtualSonyAsync(before, virtualSonyRegisteredCallback);
++            AppLogger.LogToGui($"Virtual controller in output slot #{slot + 1} reconnected", false);
++            return true;
++        }
++
+         public void DeferredRemoval(OutputDevice outputDevice, int inIdx,
+             OutputDevice[] outdevs, bool immediate = false)
+         {
+diff --git a/src/DS4Windows/DS4Control/Viiper/ViiperOutDevice.Alia5.cs b/src/DS4Windows/DS4Control/Viiper/ViiperOutDevice.Alia5.cs
+index 30630d1..38eb2fe 100644
+--- a/src/DS4Windows/DS4Control/Viiper/ViiperOutDevice.Alia5.cs
++++ b/src/DS4Windows/DS4Control/Viiper/ViiperOutDevice.Alia5.cs
+@@ -12,6 +12,8 @@ public sealed partial class ViiperOutDevice
+     private long alia5Generation;
+     private int alia5RuntimeFault;
+     private string alia5Type;
++    /// <summary>Raised on a transport thread when a live output fails on its own.</summary>
++    internal Action<ViiperOutDevice> RuntimeFaulted;
+     private byte alia5Red, alia5Green, alia5Blue, alia5FlashOn, alia5FlashOff;
+ 
+     private void ConnectAlia5()
+@@ -31,7 +33,7 @@ public sealed partial class ViiperOutDevice
+         if (!status.Ready) throw new IOException(status.DisplayText + ". Open Controller and Driver Setup to check the latest Alia5 VIIPER.");
+         var connection = new Alia5Connection(name, File.ReadAllText(Alia5ViiperBackend.KeyPath).Trim(),
+             packet => { if (Interlocked.Read(ref alia5Generation) == generation) ApplyAlia5Feedback(packet); },
+-            error => { if (Interlocked.Read(ref alia5Generation) != generation) return; Interlocked.Exchange(ref alia5RuntimeFault, 1); connected = false; AppLogger.LogToGui("Alia5 VIIPER output disconnected: " + error.Message, true); }, Alia5ViiperBackend.ApiPort);
++            error => { if (Interlocked.Read(ref alia5Generation) != generation) return; Interlocked.Exchange(ref alia5RuntimeFault, 1); connected = false; AppLogger.LogToGui("Alia5 VIIPER output disconnected: " + error.Message + " Reconnecting.", true); RuntimeFaulted?.Invoke(this); }, Alia5ViiperBackend.ApiPort);
+         try { connection.Connect(); alia5 = connection; connected = true; }
+         catch { Interlocked.Exchange(ref alia5RuntimeFault, 1); connection.Dispose(); throw; }
+         AppLogger.LogToGui("Alia5 VIIPER " + name + " connected. Native virtual audio/haptics passthrough is unavailable in this preview.", false);
+diff --git a/src/DS4Windows/DS4Library/DS4Device.cs b/src/DS4Windows/DS4Library/DS4Device.cs
+index 2cdb005..118bc0c 100644
+--- a/src/DS4Windows/DS4Library/DS4Device.cs
++++ b/src/DS4Windows/DS4Library/DS4Device.cs
+@@ -1873,6 +1873,9 @@ namespace DS4Windows
+                 Queue<double> latencyQueue = new Queue<double>(21); // Set capacity at max + 1 to avoid any resizing
+                 int tempLatencyCount = 0;
+                 long oldtime = 0;
++                // Counted in read timeouts, not clock time, so sleep and
++                // resume of the PC does not look like a silent controller.
++                long bluetoothSilentMilliseconds = 0;
+                 string currerror = string.Empty;
+                 long curtime = 0;
+                 long testelapsed = 0;
+@@ -1939,6 +1942,7 @@ namespace DS4Windows
+                         }
+                         if (res == HidDevice.ReadStatus.Success)
+                         {
++                            bluetoothSilentMilliseconds = 0;
+                             int bluetoothReportLength =
+                                 DualShock4BluetoothAudioProtocol.GetInputReportLength(
+                                     btInputReport[0]);
+@@ -2028,8 +2032,10 @@ namespace DS4Windows
+                                     // disconnected device is still usable.
+                                 }
+ 
++                                bluetoothSilentMilliseconds += READ_STREAM_TIMEOUT;
+                                 if (ShouldRetryBluetoothInputAfterTimeout(
+-                                        interfaceStillPresent))
++                                        interfaceStillPresent,
++                                        bluetoothSilentMilliseconds))
+                                 {
+                                     AppLogger.LogToGui(
+                                         $"{Mac} Bluetooth input paused for {lastInputAge} ms while its HID interface remains present; preserving the controller and retrying the read.",
+@@ -2038,6 +2044,8 @@ namespace DS4Windows
+                                     continue;
+                                 }
+ 
++                                if (interfaceStillPresent)
++                                    DS4Devices.TrackSilentController(hDevice.DevicePath);
+                                 AppLogger.LogToGui(Mac.ToString() +
+                                     " disconnected due to timeout" +
+                                     $" (lastValidInputAgeMs={lastInputAge}, " +
+@@ -3010,10 +3018,16 @@ namespace DS4Windows
+             }
+         }
+ 
++        // A working Bluetooth controller reports continuously, even when idle.
++        // Longer silence means it is off, out of range or out of battery, even
++        // if Windows still lists its interface.
++        internal const int BluetoothSilenceLimitMilliseconds = 10_000;
++
+         internal static bool ShouldRetryBluetoothInputAfterTimeout(
+-            bool interfaceStillPresent)
++            bool interfaceStillPresent, long silentMilliseconds)
+         {
+-            return interfaceStillPresent;
++            return interfaceStillPresent &&
++                silentMilliseconds < BluetoothSilenceLimitMilliseconds;
+         }
+ 
+         public virtual void setRumble(byte rightLightFastMotor,
+diff --git a/src/DS4Windows/DS4Library/DS4Devices.cs b/src/DS4Windows/DS4Library/DS4Devices.cs
+index c989899..d52ca8a 100644
+--- a/src/DS4Windows/DS4Library/DS4Devices.cs
++++ b/src/DS4Windows/DS4Library/DS4Devices.cs
+@@ -438,6 +438,23 @@ namespace DS4Windows
+                 MoonlightVirtualDevicePolicy.IsSunshineHostRunning());
+         }
+ 
++        /// <summary>Raised on a worker thread when a silent Bluetooth controller sends input again.</summary>
++        internal static Action SilentControllerReturned;
++        private static readonly SilentControllers silentControllers = new(
++            HidDevices.IsConnected, SendsInput, () => SilentControllerReturned?.Invoke());
++
++        internal static void TrackSilentController(string devicePath) =>
++            silentControllers.Add(devicePath);
++
++        private static bool SendsInput(string devicePath)
++        {
++            using HidDevice device = HidDevices.GetDevice(devicePath);
++            device?.OpenDevice(false);
++            return device?.IsOpen == true && device.ReadFile(
++                new byte[device.Capabilities.InputReportByteLength], 500) ==
++                    HidDevice.ReadStatus.Success;
++        }
++
+         // Enumerates ds4 controllers in the system
+         public static void findControllers()
+         {
+@@ -489,6 +506,10 @@ namespace DS4Windows
+                     {
+                         continue; // BT/USB endpoint already open once
+                     }
++                    else if (silentControllers.Contains(hDevice.DevicePath))
++                    {
++                        continue; // Powered off, but Windows has not noticed yet
++                    }
+ 
+                     if (!hDevice.IsOpen)
+                     {
+@@ -631,6 +652,7 @@ namespace DS4Windows
+ 
+         public static void stopControllers()
+         {
++            silentControllers.Dispose();
+             lock (Devices)
+             {
+                 IEnumerable<DS4Device> devices = Devices.Values.ToArray();
+diff --git a/src/DS4Windows/DS4Library/InputDevices/DualSenseDevice.cs b/src/DS4Windows/DS4Library/InputDevices/DualSenseDevice.cs
+index 1f115aa..78d8bf9 100644
+--- a/src/DS4Windows/DS4Library/InputDevices/DualSenseDevice.cs
++++ b/src/DS4Windows/DS4Library/InputDevices/DualSenseDevice.cs
+@@ -5039,6 +5039,8 @@ namespace DS4Windows.InputDevices
+                 sixAxis.ResetContinuousCalibration();
+                 standbySw.Start();
+ 
++                const int inputWaitMilliseconds = 250;
++                long bluetoothSilentMilliseconds = 0;
+                 while (!exitInputThread)
+                 {
+                     oldCharging = charging;
+@@ -5056,7 +5058,7 @@ namespace DS4Windows.InputDevices
+                     HidDevice.ReadStatus res = inputReader.ReadNext(
+                         out byte[] completedReport, out int readWinError,
+                         out long physicalReadObservedAt,
+-                        out long readRearmDuration, timeout: 250);
++                        out long readRearmDuration, timeout: inputWaitMilliseconds);
+                     // Stop can cancel the handle between the loop condition
+                     // and submission of the next overlapped read. A bounded
+                     // wait closes that race without treating an idle interval
+@@ -5069,8 +5071,21 @@ namespace DS4Windows.InputDevices
+                     if (res == HidDevice.ReadStatus.WaitTimedOut)
+                     {
+                         readWaitEv.Reset();
++                        bluetoothSilentMilliseconds += inputWaitMilliseconds;
++                        if (conType != ConnectionType.BT ||
++                            ShouldRetryBluetoothInputAfterTimeout(true,
++                                bluetoothSilentMilliseconds))
++                            continue;
++
++                        exitInputThread = true;
++                        isDisconnecting = true;
++                        DS4Devices.TrackSilentController(hDevice.DevicePath);
++                        RequestPhysicalRemoval(
++                            PhysicalInputFailureKind.BluetoothTimeout);
++                        timeoutExecuted = true;
+                         continue;
+                     }
++                    bluetoothSilentMilliseconds = 0;
+                     if (IsExpectedAdministrativeInputReadCancellation(res,
+                             readWinError))
+                     {
+diff --git a/src/DS4Windows/DS4Library/SilentControllers.cs b/src/DS4Windows/DS4Library/SilentControllers.cs
+new file mode 100644
+index 0000000..287d694
+--- /dev/null
++++ b/src/DS4Windows/DS4Library/SilentControllers.cs
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Threading;
++
++namespace DS4Windows;
++
++/// <summary>
++/// Bluetooth controllers that were removed because they stopped sending input while Windows still listed them, for
++/// example after the battery died. They must not be rediscovered until they really send input again, otherwise the
++/// virtual controller would be plugged in and out forever.
++/// </summary>
++internal sealed class SilentControllers(Func<string, bool> isPresent, Func<string, bool> sendsInput, Action returned, int checkMilliseconds = 3000) : IDisposable
++{
++    private readonly HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
++    private Timer timer;
++
++    internal void Add(string path)
++    {
++        lock (paths)
++        {
++            paths.Add(path);
++            timer ??= new Timer(_ => Check(), null, checkMilliseconds, Timeout.Infinite);
++        }
++    }
++    internal bool Contains(string path) { lock (paths) return paths.Contains(path); }
++
++    private void Check()
++    {
++        string[] current; lock (paths) current = paths.ToArray();
++        bool found = false;
++        foreach (string path in current)
++        {
++            bool alive = false, gone = false;
++            try { gone = !isPresent(path); alive = !gone && sendsInput(path); } catch { }
++            // A path that left Windows is announced again by the normal device-arrival event.
++            if (!gone && !alive) continue;
++            lock (paths) found |= paths.Remove(path) && alive;
++        }
++        lock (paths)
++        {
++            if (paths.Count == 0) { timer?.Dispose(); timer = null; }
++            else timer?.Change(checkMilliseconds, Timeout.Infinite);
++        }
++        if (found) returned();
++    }
++    public void Dispose() { lock (paths) { paths.Clear(); timer?.Dispose(); timer = null; } }
++}
+diff --git a/src/DS4WindowsTests/GameBarCompatibilityTests.cs b/src/DS4WindowsTests/GameBarCompatibilityTests.cs
+index 37ca4fc..0622216 100644
+--- a/src/DS4WindowsTests/GameBarCompatibilityTests.cs
++++ b/src/DS4WindowsTests/GameBarCompatibilityTests.cs
+@@ -79,7 +79,7 @@ namespace DS4WindowsTests
+         {
+             Assert.AreEqual(expectedRetry,
+                 DS4Device.ShouldRetryBluetoothInputAfterTimeout(
+-                    interfaceStillPresent));
++                    interfaceStillPresent, 3000));
+         }
+ 
+         [TestMethod]
+diff --git a/src/DS4WindowsTests/SilentControllersTests.cs b/src/DS4WindowsTests/SilentControllersTests.cs
+new file mode 100644
+index 0000000..56e1166
+--- /dev/null
++++ b/src/DS4WindowsTests/SilentControllersTests.cs
+@@ -0,0 +1,36 @@
++using System;
++using System.Threading;
++using DS4Windows;
++using Microsoft.VisualStudio.TestTools.UnitTesting;
++
++namespace DS4WindowsTests;
++
++[TestClass]
++public sealed class SilentControllersTests
++{
++    [DataTestMethod]
++    [DataRow(true, 3000L, true)] [DataRow(true, 9999L, true)] [DataRow(true, 10000L, false)] [DataRow(false, 0L, false)]
++    public void BluetoothSilenceIsBounded(bool present, long silent, bool retry) =>
++        Assert.AreEqual(retry, DS4Device.ShouldRetryBluetoothInputAfterTimeout(present, silent));
++
++    [TestMethod] public void ControllerReturnsOnlyAfterItSendsInput()
++    {
++        bool alive = false; int returned = 0;
++        using var silent = new SilentControllers(_ => true, _ => Volatile.Read(ref alive), () => Interlocked.Increment(ref returned), 20);
++        silent.Add(@"\\?\pad"); Thread.Sleep(200);
++        Assert.IsTrue(silent.Contains(@"\\?\PAD")); Assert.AreEqual(0, returned);
++        Volatile.Write(ref alive, true);
++        Assert.IsTrue(SpinWait.SpinUntil(() => returned == 1, 2000)); Assert.IsFalse(silent.Contains(@"\\?\pad"));
++        Thread.Sleep(100); Assert.AreEqual(1, returned);
++    }
++    [TestMethod] public void PathThatLeavesWindowsIsForgottenWithoutARescan()
++    {
++        int returned = 0; using var silent = new SilentControllers(_ => false, _ => true, () => returned++, 20);
++        silent.Add("pad"); Assert.IsTrue(SpinWait.SpinUntil(() => !silent.Contains("pad"), 2000)); Assert.AreEqual(0, returned);
++    }
++    [TestMethod] public void ProbeFailureKeepsWaiting()
++    {
++        using var silent = new SilentControllers(_ => true, _ => throw new InvalidOperationException(), () => { }, 20);
++        silent.Add("pad"); Thread.Sleep(150); Assert.IsTrue(silent.Contains("pad"));
++    }
++}
+diff --git a/src/Nexus.Viiper.Tests/InputBacklogTests.cs b/src/Nexus.Viiper.Tests/InputBacklogTests.cs
+new file mode 100644
+index 0000000..e7f2aa0
+--- /dev/null
++++ b/src/Nexus.Viiper.Tests/InputBacklogTests.cs
+@@ -0,0 +1,57 @@
++using Microsoft.VisualStudio.TestTools.UnitTesting;
++
++namespace Nexus.Viiper.Tests;
++
++[TestClass]
++public sealed class InputBacklogTests
++{
++    private static byte[] Ds4(int stick, int buttons = 0, byte l2 = 0, byte touch = 0)
++    {
++        var s = new byte[31]; s[0] = (byte)stick; s[4] = (byte)buttons; s[5] = (byte)(buttons >> 8); s[7] = l2; s[13] = touch; return s;
++    }
++    private static List<byte[]> Drain(InputBacklog backlog, int count) => Enumerable.Range(0, count).Select(_ => backlog.Take()!).ToList();
++
++    [TestMethod] public void AnalogMovementNeverFillsTheBacklogAndTheNewestStateWins()
++    {
++        var backlog = new InputBacklog(GamepadContract.Get("dualshock4"));
++        for (int i = 0; i < 10_000; i++) Assert.IsTrue(backlog.TryAdd(Ds4(i % 100)));
++        CollectionAssert.AreEqual(new byte[] { 0, 1, 2, 99 }, Drain(backlog, 4).Select(s => s[0]).ToArray());
++    }
++    [TestMethod] public void EveryButtonChangeSurvivesInOrder()
++    {
++        var backlog = new InputBacklog(GamepadContract.Get("dualshock4")); int stick = 0;
++        for (int press = 0; press < 30; press++)
++            foreach (int buttons in new[] { 0x20, 0 }) for (int i = 0; i < 25; i++) Assert.IsTrue(backlog.TryAdd(Ds4(stick++ % 100, buttons)));
++        backlog.TryAdd(Ds4(7, 0x40));
++        var changes = new List<int>(); byte[] state;
++        do { state = backlog.Take()!; if (changes.Count == 0 || changes[^1] != state[4]) changes.Add(state[4]); } while (state[4] != 0x40);
++        CollectionAssert.AreEqual(Enumerable.Range(0, 60).Select(i => i % 2 == 0 ? 0x20 : 0).Append(0x40).ToArray(), changes);
++    }
++    [TestMethod] public void TriggerPressAndTouchAreNotMerged()
++    {
++        var c = GamepadContract.Get("dualshock4");
++        Assert.IsTrue(c.SameDigitalState(Ds4(1, l2: 5), Ds4(2, l2: 200)));
++        Assert.IsFalse(c.SameDigitalState(Ds4(1), Ds4(1, l2: 1)));
++        Assert.IsFalse(c.SameDigitalState(Ds4(1), Ds4(1, touch: 1)));
++        Assert.IsFalse(c.SameDigitalState(Ds4(1), Ds4(1, 0x8000)));
++    }
++    [DataTestMethod]
++    [DataRow("xbox360", 0, 3)] [DataRow("xbox360", 4, 5)] [DataRow("dualshock4", 4, 8)] [DataRow("dualsense", 4, 10)] [DataRow("dualsenseedge", 4, 10)]
++    public void EveryDigitalByteCounts(string name, int first, int last)
++    {
++        var c = GamepadContract.Get(name);
++        for (int i = first; i <= last; i++) { var changed = new byte[c.InputBytes]; changed[i] = 1; Assert.IsFalse(c.SameDigitalState(new byte[c.InputBytes], changed), "byte " + i); }
++    }
++    [TestMethod] public void OnlyButtonChangesCanFillIt()
++    {
++        var backlog = new InputBacklog(GamepadContract.Get("dualshock4"));
++        for (int i = 0; i < 64; i++) Assert.IsTrue(backlog.TryAdd(Ds4(0, i % 2)));
++        Assert.IsFalse(backlog.TryAdd(Ds4(0, 2)));
++    }
++    [TestMethod] public void CompleteReleasesABlockedReader()
++    {
++        var backlog = new InputBacklog(GamepadContract.Get("xbox360"));
++        var reader = Task.Run(backlog.Take); Assert.IsFalse(reader.Wait(100));
++        backlog.Complete(); Assert.IsTrue(reader.Wait(2000)); Assert.IsNull(reader.Result); Assert.IsFalse(backlog.TryAdd(new byte[20]));
++    }
++}
+diff --git a/src/Nexus.Viiper/Alia5Connection.cs b/src/Nexus.Viiper/Alia5Connection.cs
+index d83c80f..47673aa 100644
+--- a/src/Nexus.Viiper/Alia5Connection.cs
++++ b/src/Nexus.Viiper/Alia5Connection.cs
+@@ -2,7 +2,6 @@ using System.Net;
+ using System.Net.Sockets;
+ using System.Text;
+ using System.Text.Json;
+-using System.Threading.Channels;
+ 
+ namespace Nexus.Viiper;
+ 
+@@ -15,6 +14,21 @@ public sealed record GamepadContract(string Name, int InputBytes, int FeedbackBy
+         "dualsense" or "dualsenseedge" => new(name, 33, 31),
+         _ => throw new NotSupportedException($"{name} output is not enabled in this Alia5 migration preview. Choose Xbox 360, DualShock 4, DualSense or DualSense Edge.")
+     };
++
++    /// <summary>True when two input states have the same buttons, D-pad, pressed triggers and touch contacts.</summary>
++    public bool SameDigitalState(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
++    {
++        // Offsets of the button block, L2 (R2 follows) and the two touch-contact flags in the upstream wire format.
++        var (first, count, trigger, touch1, touch2) = Name switch
++        {
++            "xbox360" => (0, 4, 4, -1, -1),
++            "dualshock4" => (4, 3, 7, 13, 18),
++            _ => (4, 5, 9, 15, 20)
++        };
++        return a.Slice(first, count).SequenceEqual(b.Slice(first, count)) &&
++            a[trigger] != 0 == (b[trigger] != 0) && a[trigger + 1] != 0 == (b[trigger + 1] != 0) &&
++            (touch1 < 0 || a[touch1] == b[touch1] && a[touch2] == b[touch2]);
++    }
+ }
+ 
+ /// <summary>One application-owned bus and an ordered bounded input stream using upstream's documented API.</summary>
+@@ -25,8 +39,7 @@ public sealed class Alia5Connection : IDisposable
+     private readonly GamepadContract contract;
+     private readonly Action<byte[]> feedback;
+     private readonly Action<Exception> failed;
+-    private readonly Channel<byte[]> queue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+-        { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
++    private readonly InputBacklog backlog;
+     private readonly CancellationTokenSource stop = new();
+     private TcpClient? socket;
+     private Stream? stream;
+@@ -36,6 +49,7 @@ public sealed class Alia5Connection : IDisposable
+     public Alia5Connection(string name, string password, Action<byte[]> feedback, Action<Exception> failed, int port = 3242)
+     {
+         contract = GamepadContract.Get(name); this.password = password; this.feedback = feedback; this.failed = failed; this.port = port;
++        backlog = new(contract);
+     }
+ 
+     public bool IsConnected => Volatile.Read(ref disposed) == 0 && Volatile.Read(ref faulted) == 0 &&
+@@ -96,8 +110,9 @@ public sealed class Alia5Connection : IDisposable
+             var c = Open(); socket = c.Socket; stream = c.Stream;
+             stream.Write(Encoding.UTF8.GetBytes($"bus/{bus}/{id}\0"));
+             socket.ReceiveTimeout = 0;
+-            _ = Task.Run(ReadFeedback);
+-            _ = Task.Run(WriteInput);
++            // Both loops block on the socket. Dedicated threads keep a busy thread pool from delaying controller input.
++            new Thread(ReadFeedback) { IsBackground = true, Name = "VIIPER feedback" }.Start();
++            new Thread(WriteInput) { IsBackground = true, Name = "VIIPER input", Priority = ThreadPriority.AboveNormal }.Start();
+         }
+         catch { Dispose(); throw; }
+     }
+@@ -107,15 +122,14 @@ public sealed class Alia5Connection : IDisposable
+         if (state.Length != contract.InputBytes) throw new ArgumentException("Wrong upstream input packet size.");
+         if (disposed != 0 || faulted != 0) return;
+         if (socket == null) throw new InvalidOperationException("Connect VIIPER before publishing input.");
+-        // Never silently drop a button release or coalesce ordered transitions.
+-        if (!queue.Writer.TryWrite((byte[])state.Clone())) Fail(new IOException("VIIPER input queue is full; reconnect the controller output."));
++        if (!backlog.TryAdd((byte[])state.Clone()) && disposed == 0) Fail(new IOException("VIIPER input queue is full; reconnect the controller output."));
+     }
+ 
+-    private async Task WriteInput()
++    private void WriteInput()
+     {
+         try
+         {
+-            await foreach (var state in queue.Reader.ReadAllAsync(stop.Token)) stream!.Write(state, 0, state.Length);
++            while (backlog.Take() is { } state) stream!.Write(state, 0, state.Length);
+         }
+         catch (Exception e) when (stop.IsCancellationRequested) { _ = e; }
+         catch (Exception e) { Fail(e); }
+@@ -140,7 +154,7 @@ public sealed class Alia5Connection : IDisposable
+     public void Dispose()
+     {
+         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+-        stop.Cancel(); queue.Writer.TryComplete();
++        stop.Cancel(); backlog.Complete();
+         socket?.Dispose(); stream?.Dispose();
+         if (bus != 0)
+         {
+diff --git a/src/Nexus.Viiper/InputBacklog.cs b/src/Nexus.Viiper/InputBacklog.cs
+new file mode 100644
+index 0000000..e1305d5
+--- /dev/null
++++ b/src/Nexus.Viiper/InputBacklog.cs
+@@ -0,0 +1,36 @@
++namespace Nexus.Viiper;
++
++/// <summary>
++/// Ordered input waiting for the VIIPER socket. Every packet is a complete controller state, so when the socket
++/// falls behind, a state that differs from its predecessor only in analog values may replace it. A change of a
++/// button, D-pad, trigger press or touch contact is never merged or dropped.
++/// </summary>
++public sealed class InputBacklog(GamepadContract contract, int capacity = 64, int mergeAfter = 4)
++{
++    private readonly LinkedList<byte[]> pending = new();
++    private bool completed;
++
++    /// <returns>False when the backlog is full of button changes, or closed.</returns>
++    public bool TryAdd(byte[] state)
++    {
++        lock (pending)
++        {
++            if (completed) return false;
++            if (pending.Count >= mergeAfter && contract.SameDigitalState(pending.Last!.Value, state)) pending.Last.Value = state;
++            else if (pending.Count >= capacity) return false;
++            else { pending.AddLast(state); Monitor.Pulse(pending); }
++            return true;
++        }
++    }
++    /// <summary>Blocks for the next state. Returns null once closed.</summary>
++    public byte[]? Take()
++    {
++        lock (pending)
++        {
++            while (pending.Count == 0 && !completed) Monitor.Wait(pending);
++            if (completed) return null;
++            byte[] next = pending.First!.Value; pending.RemoveFirst(); return next;
++        }
++    }
++    public void Complete() { lock (pending) { completed = true; Monitor.PulseAll(pending); } }
++}
