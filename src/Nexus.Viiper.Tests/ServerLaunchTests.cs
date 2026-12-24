@@ -33,7 +33,7 @@ public sealed class ServerLaunchTests
             var deadline = Stopwatch.StartNew(); Exception? last = null; bool ready = false;
             while (deadline.Elapsed < TimeSpan.FromSeconds(8) && !process.HasExited)
             {
-                try { ready = Alia5Connection.Probe("nexus-test-key-not-a-user-secret", apiPort).Contains("0.9.0"); if (ready) break; }
+                try { ready = Alia5Connection.Probe("nexus-test-key-not-a-user-secret", apiPort).Contains("0.10.1"); if (ready) break; }
                 catch (Exception error) { last = error; }
                 await Task.Delay(100);
             }

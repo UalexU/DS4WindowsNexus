@@ -56,14 +56,14 @@ public sealed class UpstreamTests
     }
     [TestMethod] public void UnsupportedOutputRejected() => Assert.ThrowsException<NotSupportedException>(() => GamepadContract.Get("xboxone"));
     [TestMethod] public void Ds4FlagsByteIsPartOfFeedback() => Assert.AreEqual(8, GamepadContract.Get("dualshock4").FeedbackBytes);
-    [TestMethod] public void DualSenseUsesSixByteFeedback() => Assert.AreEqual(6, GamepadContract.Get("dualsenseedge").FeedbackBytes);
+    [TestMethod] public void DualSenseUsesThirtyOneByteFeedback() => Assert.AreEqual(31, GamepadContract.Get("dualsenseedge").FeedbackBytes);
     [TestMethod] public void XboxMotorOrderMatchesUpstream()
     {
         var frame = StandardFeedback.Decode("xbox360", [10, 20]); Assert.AreEqual((byte)10, frame.Large); Assert.AreEqual((byte)20, frame.Small);
     }
     [TestMethod] public void DualSenseMotorOrderMatchesUpstream()
     {
-        var frame = StandardFeedback.Decode("dualsense", [10, 20, 1, 2, 3, 0]); Assert.AreEqual((byte)20, frame.Large); Assert.AreEqual((byte)10, frame.Small);
+        var frame = StandardFeedback.Decode("dualsense", [3, 4, 0, 10, 20, 1, 2, 3, 0, .. new byte[22]]); Assert.AreEqual((byte)20, frame.Large); Assert.AreEqual((byte)10, frame.Small);
     }
     [TestMethod] public void Ds4ColorOnlyDoesNotOverwriteMotors()
     {
@@ -93,7 +93,7 @@ public sealed class UpstreamTests
         Assert.IsFalse(connection.IsConnected);
         Assert.IsFalse(connection.HasFaulted, "Intentional shutdown is not a runtime failure.");
     }
-    [TestMethod] public void RealUpstreamAuthenticatedPing() => StringAssert.Contains(Alia5Connection.Probe(TestKey, IntegrationPort()), "0.9.0");
+    [TestMethod] public void RealUpstreamAuthenticatedPing() => StringAssert.Contains(Alia5Connection.Probe(TestKey, IntegrationPort()), "0.10.1");
     [TestMethod] public void RealUpstreamRejectsWrongPassword()
     {
         int port = IntegrationPort();

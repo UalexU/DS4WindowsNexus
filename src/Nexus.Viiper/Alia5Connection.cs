@@ -12,7 +12,7 @@ public sealed record GamepadContract(string Name, int InputBytes, int FeedbackBy
     {
         "xbox360" => new(name, 20, 2),
         "dualshock4" => new(name, 31, 8),
-        "dualsense" or "dualsenseedge" => new(name, 33, 6),
+        "dualsense" or "dualsenseedge" => new(name, 33, 31),
         _ => throw new NotSupportedException($"{name} output is not enabled in this Alia5 migration preview. Choose Xbox 360, DualShock 4, DualSense or DualSense Edge.")
     };
 }
