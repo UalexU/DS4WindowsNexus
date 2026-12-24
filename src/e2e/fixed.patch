@@ -376,10 +376,18 @@ index 0000000..287d694
 +    public void Dispose() { lock (paths) { paths.Clear(); timer?.Dispose(); timer = null; } }
 +}
 diff --git a/src/DS4WindowsTests/ControlServiceStopRemovalTests.cs b/src/DS4WindowsTests/ControlServiceStopRemovalTests.cs
-index deecae8..1015f40 100644
+index deecae8..1bb9496 100644
 --- a/src/DS4WindowsTests/ControlServiceStopRemovalTests.cs
 +++ b/src/DS4WindowsTests/ControlServiceStopRemovalTests.cs
-@@ -101,6 +101,43 @@ public sealed class ControlServiceStopRemovalTests
+@@ -2,6 +2,7 @@ using System.Reflection;
+ using System.Runtime.CompilerServices;
+ using DS4Windows;
+ using DS4Windows.InputDevices;
++using DS4Windows.Switch2;
+ using Microsoft.VisualStudio.TestTools.UnitTesting;
+ 
+ namespace DS4WindowsTests;
+@@ -101,6 +102,43 @@ public sealed class ControlServiceStopRemovalTests
          finally { device.ReadWaitEv.Dispose(); }
      }
  
